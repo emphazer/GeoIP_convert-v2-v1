@@ -1,16 +1,19 @@
 # Validation
 
-Version: 1.0.2.1. Test environment: Python 3.12.14 on Linux.
+Version: 1.0.3. Test environment: Python 3.13.18 on Linux.
 
 ## Automated tests
 
-All **32 tests** passed. The suite uses synthetic MMDB fixtures and an
+All **38 tests** passed. The suite uses synthetic MMDB fixtures and an
 independent Legacy DAT lookup implementation. It checks:
 
 - IPv4 records in both IPv4 and IPv6 MMDBs with 24-, 28-, and 32-bit nodes.
 - Registered-country and geographic-country selection, including fallback.
 - Legacy country IDs, aliases, unknown codes, boundaries, gaps, and /0, /1,
   and /32 networks.
+- Optional gap filling: exclusion splitting and merging, RFC 1918 defaults,
+  custom and disabled exclusions, report fields, unchanged output without
+  the option, and CLI validation with exit code 2.
 - Offline archive conversion and rejection of symlink MMDB members.
 - Both download methods, HTTPS redirects, credential handling, size limits,
   and sanitized errors using simulated responses.
@@ -32,7 +35,8 @@ python3 -m unittest discover -s tests -v
 The full-data regression was performed with version 1.0.2 using a GeoLite2
 Country database released on 2026-11-06. Version 1.0.2.1 changes output placement
 without changing the DAT conversion logic; this full-data run was not repeated
-for version 1.0.2.1.
+for version 1.0.2.1 or 1.0.3. Version 1.0.3 changes the conversion only when
+`--fill-unknown` is supplied.
 Its MMDB contains 544859 search nodes with 24-bit records and an IPv6 tree
 including the IPv4 subtree.
 

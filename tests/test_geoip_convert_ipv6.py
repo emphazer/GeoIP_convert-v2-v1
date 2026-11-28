@@ -345,5 +345,61 @@ class DownloaderTests(unittest.TestCase):
                     self.assertIsNone(request.get_header("Authorization"))
 
 
+class FillUnknownTests(unittest.TestCase):
+    def run_cli(self, *arguments):
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("MAXMIND_")}
+        return subprocess.run([sys.executable, str(RELEASE_DIR / "geoip_convert_ipv6.py"), *arguments],
+                              cwd=RELEASE_DIR, env=environment, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=False, timeout=15)
+
+    def test_default_exclusions_cover_special_and_embedded_private_networks(self):
+        counts = {"source_ranges": 0, "filled_ranges": 0, "filled_addresses": 0}
+        excludes = converter.exclusion_bounds(converter.FILL_EXCLUDE_DEFAULT)
+        filled = list(converter.fill_gaps([], "O1", excludes, counts))
+
+        def is_filled(address):
+            value = int(ipaddress.IPv6Address(address))
+            return any(lo <= value <= hi for lo, hi, _ in filled)
+
+        for address in ("::1", "fd00::1", "fe80::1", "ff02::1", "::ffff:10.1.2.3",
+                        "::ffff:172.20.0.1", "::ffff:192.168.0.1", "::10.0.0.1", "::192.168.255.255"):
+            with self.subTest(address=address):
+                self.assertFalse(is_filled(address))
+        for address in ("::", "::2", "2001:db8::1", "fec0::1", "::ffff:8.8.8.8",
+                        "::ffff:172.32.0.0", "2002:a00::1", "fe00::1", "feff::1"):
+            with self.subTest(address=address):
+                self.assertTrue(is_filled(ipaddress.IPv6Address(address)))
+        self.assertEqual(counts["source_ranges"], 0)
+
+    def test_gaps_and_records_without_code_are_filled(self):
+        # ::/1 -> US/DE, 8000::/2 -> record without a code, c000::/2 -> empty.
+        nodes = [[("record", 0), 1], [("record", 1), None]]
+        records = [{"registered_country": {"iso_code": "US"}, "country": {"iso_code": "DE"}},
+                   {"country": {"names": {"en": "none"}}}]
+        with tempfile.TemporaryDirectory() as work:
+            source, output = Path(work) / "gap.mmdb", Path(work) / "result"
+            source.write_bytes(pack_mmdb(nodes, records))
+            result = self.run_cli("--mmdb", str(source), "--output-dir", str(output), "--fill-unknown", "EU")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            eu = converter.COUNTRY_INDEX["EU"]
+            contents = (output / "GeoIPv6.dat").read_bytes()
+            for address, expected in (("2001:db8::1", 225), ("8000::1", eu), ("c000::1", eu),
+                                      ("fc00::1", 0), ("fe80::1", 0), ("ff02::1", 0),
+                                      ("fec0::1", eu)):
+                with self.subTest(address=address):
+                    self.assertEqual(read_country_id(contents, address), expected)
+            report = json.loads((output / "tmp" / "build_ipv6.json").read_text())
+            self.assertEqual(report["fill_unknown"]["code"], "EU")
+            self.assertGreater(report["outputs"][1]["filled_ranges"], 0)
+
+    def test_invalid_fill_arguments_exit_with_code_2(self):
+        for arguments in (("--fill-unknown", "XX"), ("--fill-exclude", "fc00::/7"),
+                          ("--fill-unknown", "O1", "--fill-exclude", "10.0.0.0/8"),
+                          ("--fill-unknown", "O1", "--fill-exclude", "fc00::1/7")):
+            with self.subTest(arguments=arguments):
+                result = self.run_cli("--mmdb", "/nonexistent.mmdb", *arguments)
+                self.assertEqual(result.returncode, 2, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

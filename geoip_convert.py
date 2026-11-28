@@ -29,7 +29,7 @@ import base64
 # Configuration: edit names and output variants here.
 # prefer: registered_country or country; the other field is the fallback.
 # ---------------------------------------------------------------------------
-VERSION = "1.0.2.1"
+VERSION = "1.0.3"
 DEFAULT_NAME = "GeoIP-Customname"
 DEFAULT_OUTPUT_DIR = "{date}"
 INTERMEDIATE_DIR = "tmp"
@@ -44,9 +44,18 @@ DOWNLOAD_URL = (
     "download?suffix=tar.gz"
 )
 LEGACY_DOWNLOAD_URL = "https://download.maxmind.com/app/geoip_download"
+# Optional --fill-unknown CODE: addresses without a country receive CODE.
+# These networks are never filled and stay unassigned (country ID 0).
+# Extend this list, or add networks per run with --fill-exclude CIDR.
+FILL_EXCLUDE_DEFAULT = [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+]
 MAX_SOURCE_BYTES = 128 * 1024 * 1024
 HTTP_TIMEOUT = 60
 COUNTRY_BEGIN = 16776960
+MAX_ADDRESS = 0xffffffff
 METADATA_MARKER = b"\xab\xcd\xefMaxMind.com"
 
 # Position-dependent Legacy IDs; this is not an alphabetical ISO country list.
@@ -270,6 +279,54 @@ def merge_ranges(ranges):
         yield previous
 
 
+def exclusion_bounds(cidrs):
+    """Return sorted, merged (lo, hi) bounds; raise ValueError on bad input."""
+    bounds = sorted((int(net.network_address), int(net.broadcast_address))
+                    for net in map(ipaddress.IPv4Network, cidrs))
+    merged = []
+    for lo, hi in bounds:
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return [tuple(bound) for bound in merged]
+
+
+def fill_gaps(ranges, code, excludes, counts):
+    """Yield ranges with CODE inserted into gaps outside the excluded bounds.
+
+    ranges must be sorted and non-overlapping; counts is updated in place.
+    """
+    def gap(lo, hi):
+        for ex_lo, ex_hi in excludes:
+            if ex_hi < lo:
+                continue
+            if ex_lo > hi:
+                break
+            if ex_lo > lo:
+                yield lo, ex_lo - 1
+            lo = ex_hi + 1
+            if lo > hi:
+                return
+        yield lo, hi
+
+    following = 0
+    for lo, hi, source_code in ranges:
+        counts["source_ranges"] += 1
+        if lo > following:
+            for gap_lo, gap_hi in gap(following, lo - 1):
+                counts["filled_ranges"] += 1
+                counts["filled_addresses"] += gap_hi - gap_lo + 1
+                yield gap_lo, gap_hi, code
+        yield lo, hi, source_code
+        following = hi + 1
+    if following <= MAX_ADDRESS:
+        for gap_lo, gap_hi in gap(following, MAX_ADDRESS):
+            counts["filled_ranges"] += 1
+            counts["filled_addresses"] += gap_hi - gap_lo + 1
+            yield gap_lo, gap_hi, code
+
+
 class LegacyCountryTree:
     """Six-byte nodes, little-endian 24-bit pointers, Country Edition 1."""
 
@@ -408,14 +465,16 @@ def validate_outputs():
     return names
 
 
-def convert(mmdb, stage, name, date, intermediates=True):
+def convert(mmdb, stage, name, date, intermediates=True, fill=None):
     stats = []
     with MaxMindDB(mmdb) as source:
         metadata = source.metadata
+        excludes = exclusion_bounds(fill["exclude"]) if fill else []
         for entry in OUTPUTS:
             start = time.monotonic()
             tree = LegacyCountryTree("%s %s Build" % (name, date))
             ranges = 0
+            counts = {"source_ranges": 0, "filled_ranges": 0, "filled_addresses": 0}
             with ExitStack() as stack:
                 if intermediates:
                     text = stack.enter_context((stage / entry["text"]).open("w", encoding="utf-8", newline=""))
@@ -423,14 +482,17 @@ def convert(mmdb, stage, name, date, intermediates=True):
                     writer = csv.writer(csv_file, quoting=csv.QUOTE_ALL, lineterminator="\n")
                     updated = datetime.fromtimestamp(metadata["build_epoch"], timezone.utc)
                     text.write("# Last updated based on %s Maxmind GeoLite2 Country\n" % updated.strftime("%B %d %Y"))
-                for lo, hi, code in merge_ranges(source.ipv4_ranges(entry["prefer"])):
+                selected = merge_ranges(source.ipv4_ranges(entry["prefer"]))
+                if fill:
+                    selected = merge_ranges(fill_gaps(selected, fill["code"], excludes, counts))
+                for lo, hi, code in selected:
                     tree.add_range(lo, hi, code)
                     ranges += 1
                     if intermediates:
                         text.write("%d,%d,%s\n" % (lo, hi, code))
                         writer.writerow((str(ipaddress.IPv4Address(lo)),
                                          str(ipaddress.IPv4Address(hi)), lo, hi, code, ""))
-            if not ranges:
+            if not ranges or (fill and not counts["source_ranges"]):
                 raise ConversionError("MMDB contains no usable IPv4 country records")
             tree.write(stage / entry["dat"])
             if tree.unknown_codes:
@@ -441,6 +503,11 @@ def convert(mmdb, stage, name, date, intermediates=True):
                     "nodes": len(tree.nodes) // 2,
                     "sha256": sha256(stage / entry["dat"]),
                     "unknown_codes": sorted(tree.unknown_codes)}
+            if fill:
+                item["filled_ranges"] = counts["filled_ranges"]
+                item["filled_addresses"] = counts["filled_addresses"]
+                logging.info("%s: %d unassigned ranges filled with %s",
+                             entry["dat"], counts["filled_ranges"], fill["code"])
             stats.append(item)
             logging.info("%s: %d ranges, %d networks, %d nodes (%.1f s)",
                          item["file"], ranges, tree.netcount, item["nodes"],
@@ -449,6 +516,8 @@ def convert(mmdb, stage, name, date, intermediates=True):
               "source_database_type": metadata["database_type"],
               "source_build_epoch": metadata["build_epoch"],
               "source_sha256": sha256(mmdb), "outputs": stats}
+    if fill:
+        report["fill_unknown"] = {"code": fill["code"], "exclude": fill["exclude"]}
     (stage / "build.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
@@ -467,15 +536,37 @@ def parse_args(argv=None):
     parser.add_argument("--license-key-file", type=Path, help="File containing the MaxMind license key")
     parser.add_argument("--dat-only", action="store_true", help="Skip intermediate text and CSV files")
     parser.add_argument("--force", action="store_true", help="Replace existing output files")
+    parser.add_argument("--fill-unknown", metavar="CODE", type=str.upper,
+                        help="Assign CODE from the Legacy country table (for example O1 or EU) "
+                             "to addresses without a country; excluded networks are not filled")
+    parser.add_argument("--fill-exclude", metavar="CIDR", action="append", default=[],
+                        help="Additional IPv4 network that is never filled (repeatable)")
+    parser.add_argument("--no-default-excludes", action="store_true",
+                        help="Do not apply the built-in FILL_EXCLUDE_DEFAULT networks")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     if args.license_key and args.license_key_file:
         parser.error("Provide the license key as a positional argument or a file, not both")
     args.name = args.name or args.custom_name or DEFAULT_NAME
+    args.fill = None
+    if args.fill_unknown is None:
+        if args.fill_exclude or args.no_default_excludes:
+            parser.error("--fill-exclude and --no-default-excludes require --fill-unknown")
+    else:
+        if COUNTRY_INDEX.get(args.fill_unknown, 0) == 0:
+            parser.error("--fill-unknown: %r is not a code in the Legacy country table"
+                         % args.fill_unknown)
+        exclude = ([] if args.no_default_excludes else list(FILL_EXCLUDE_DEFAULT)) + args.fill_exclude
+        for cidr in exclude:
+            try:
+                exclusion_bounds([cidr])
+            except ValueError as exc:
+                parser.error("Invalid IPv4 network in the fill exclusion list: %s" % exc)
+        args.fill = {"code": args.fill_unknown, "exclude": exclude}
     return args
 
 
-def print_output_explanation():
+def print_output_explanation(fill=None):
     """Describe the generated variants after all output files are published."""
     lines = ["", "Generated database variants:"]
     for entry in OUTPUTS:
@@ -496,6 +587,12 @@ def print_output_explanation():
         "The Legacy continent fallback can collide with country codes (for example, NA = Namibia).",
         "Unassigned addresses and codes absent from the Legacy table use country ID 0.",
     ])
+    if fill:
+        lines.extend([
+            "Unassigned addresses were filled with %s, except in these networks: %s."
+            % (fill["code"], ", ".join(fill["exclude"]) or "none"),
+            "Codes absent from the Legacy table still use country ID 0.",
+        ])
     print("\n".join(lines), flush=True)
 
 
@@ -543,7 +640,9 @@ def main(argv=None):
                     download_database(archive, args.account_id, key)
                 mmdb = stage / "source.mmdb"
                 extract_mmdb(archive, mmdb)
-            convert(mmdb, stage, args.name, args.build_date, not args.dat_only)
+            if args.fill:
+                logging.info("Filling unassigned addresses with %s", args.fill["code"])
+            convert(mmdb, stage, args.name, args.build_date, not args.dat_only, args.fill)
             intermediate.mkdir(exist_ok=True)
             # Publish only after conversion succeeds. Each file is replaced
             # atomically; the complete file set is not a transaction.
@@ -555,7 +654,7 @@ def main(argv=None):
                     # Do not overwrite files created by a concurrent invocation.
                     os.link(stage / filename, destination)
             logging.info("Completed: %s", output)
-        print_output_explanation()
+        print_output_explanation(args.fill)
         return 0
     except (OSError, ValueError, OverflowError, tarfile.TarError) as exc:
         logging.error("%s", exc)

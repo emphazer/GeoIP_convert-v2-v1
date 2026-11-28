@@ -67,8 +67,11 @@ def encode_mmdb_value(value):
     raise TypeError(type(value))
 
 
-def make_mmdb(record_size=24, ip_version=4):
-    """Two IPv4 half-space records; IPv6 embeds them below 96 zero bits."""
+def make_mmdb(record_size=24, ip_version=4, upper_half_empty=False):
+    """Two IPv4 half-space records; IPv6 embeds them below 96 zero bits.
+
+    upper_half_empty leaves 128.0.0.0/1 without a record.
+    """
     left = encode_mmdb_value(
         {"country": {"iso_code": "DE"}, "registered_country": {"iso_code": "US"}}
     )
@@ -77,7 +80,7 @@ def make_mmdb(record_size=24, ip_version=4):
     data_left = node_count + 16
     data_right = data_left + len(left)
     nodes = [(index + 1, node_count) for index in range(node_count - 1)]
-    nodes.append((data_left, data_right))
+    nodes.append((data_left, node_count if upper_half_empty else data_right))
     tree = bytearray()
     for a, b in nodes:
         if record_size == 24:
@@ -574,6 +577,83 @@ class DownloaderTests(unittest.TestCase):
                     self.assertNotIn("license_key=", message)
                     if isinstance(error, converter.urllib.error.HTTPError):
                         self.assertIn("403", message)
+
+
+class FillUnknownTests(unittest.TestCase):
+    def run_cli(self, *arguments):
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("MAXMIND_")}
+        return subprocess.run([sys.executable, str(RELEASE_DIR / "geoip_convert.py"), *arguments],
+                              cwd=RELEASE_DIR, env=environment, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=15, check=False)
+
+    def build(self, work, *arguments):
+        source, output = Path(work) / "gap.mmdb", Path(work) / "result"
+        source.write_bytes(make_mmdb(upper_half_empty=True))
+        result = self.run_cli("--mmdb", str(source), "--output-dir", str(output), "--force", *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return output, result
+
+    def test_fill_gaps_splits_around_exclusions(self):
+        counts = {"source_ranges": 0, "filled_ranges": 0, "filled_addresses": 0}
+        excludes = converter.exclusion_bounds(["0.0.0.20/30", "0.0.0.0/30"])
+        result = list(converter.fill_gaps([(10, 15, "DE")], "O1", excludes, counts))
+        self.assertEqual(result, [(4, 9, "O1"), (10, 15, "DE"), (16, 19, "O1"),
+                                  (24, MAX_IPV4, "O1")])
+        self.assertEqual(counts, {"source_ranges": 1, "filled_ranges": 3,
+                                  "filled_addresses": 6 + 4 + MAX_IPV4 - 23})
+
+    def test_exclusion_bounds_merge_and_reject_invalid_networks(self):
+        self.assertEqual(converter.exclusion_bounds(["10.0.0.0/9", "10.128.0.0/9", "11.0.0.0/8"]),
+                         [(0x0A000000, 0x0BFFFFFF)])
+        for cidr in ("10.0.0.1/8", "fc00::/7", "300.0.0.0/8"):
+            with self.subTest(cidr=cidr), self.assertRaises(ValueError):
+                converter.exclusion_bounds([cidr])
+
+    def test_gaps_are_filled_except_private_networks(self):
+        with tempfile.TemporaryDirectory() as work:
+            output, result = self.build(work, "--fill-unknown", "o1")
+            self.assertIn("filled with O1", result.stdout)
+            o1, us = converter.COUNTRY_INDEX["O1"], converter.COUNTRY_INDEX["US"]
+            contents = (output / "GeoIP.dat").read_bytes()
+            for address, expected in (("8.8.8.8", us), ("10.1.2.3", us), ("128.0.0.0", o1),
+                                      ("172.15.255.255", o1), ("172.16.5.5", 0), ("172.31.255.255", 0),
+                                      ("172.32.0.0", o1), ("192.168.1.1", 0), ("192.169.0.0", o1),
+                                      ("255.255.255.255", o1)):
+                with self.subTest(address=address):
+                    self.assertEqual(read_country_id(contents, address), expected)
+            self.assertEqual(read_country_id((output / "GeoIP_country.dat").read_bytes(), "200.1.1.1"), o1)
+            report = json.loads((output / "tmp" / "build.json").read_text())
+            self.assertEqual(report["fill_unknown"],
+                             {"code": "O1", "exclude": converter.FILL_EXCLUDE_DEFAULT})
+            self.assertEqual(report["outputs"][0]["filled_ranges"], 3)
+            self.assertIn('"O1"', (output / "tmp" / "GeoIPC.csv").read_text())
+
+    def test_custom_and_disabled_exclusions(self):
+        with tempfile.TemporaryDirectory() as work:
+            output, _ = self.build(work, "--fill-unknown", "EU", "--no-default-excludes",
+                                   "--fill-exclude", "203.0.113.0/24")
+            contents = (output / "GeoIP.dat").read_bytes()
+            eu = converter.COUNTRY_INDEX["EU"]
+            self.assertEqual(read_country_id(contents, "192.168.1.1"), eu)
+            self.assertEqual(read_country_id(contents, "203.0.113.7"), 0)
+            self.assertEqual(read_country_id(contents, "203.0.114.0"), eu)
+
+    def test_without_option_output_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as work:
+            output, result = self.build(work)
+            self.assertEqual(read_country_id((output / "GeoIP.dat").read_bytes(), "200.1.1.1"), 0)
+            self.assertNotIn("fill_unknown", json.loads((output / "tmp" / "build.json").read_text()))
+            self.assertNotIn("filled with", result.stdout)
+
+    def test_invalid_fill_arguments_exit_with_code_2(self):
+        for arguments in (("--fill-unknown", "ZZ"), ("--fill-unknown=--",),
+                          ("--fill-exclude", "10.0.0.0/8"), ("--no-default-excludes",),
+                          ("--fill-unknown", "O1", "--fill-exclude", "fc00::/7"),
+                          ("--fill-unknown", "O1", "--fill-exclude", "10.0.0.1/8")):
+            with self.subTest(arguments=arguments):
+                result = self.run_cli("--mmdb", "/nonexistent.mmdb", *arguments)
+                self.assertEqual(result.returncode, 2, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

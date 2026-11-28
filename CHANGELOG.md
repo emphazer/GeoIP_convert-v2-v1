@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add optional `--fill-unknown CODE` to both converters: addresses without a
+  country receive `CODE` (for example `O1` or `EU`) instead of ID 0.
+- Exclude private and special-purpose networks from filling through the
+  configurable `FILL_EXCLUDE_DEFAULT` list, `--fill-exclude CIDR`, and
+  `--no-default-excludes`.
+- Record fill settings and counts in the build reports.
+- IPv4 converter 1.0.3, IPv6 converter 1.0.1.
 - Add the standalone IPv6 Country converter alongside the IPv4 converter.
 - Include IPv6 tests and its validation report.
 - Document both converters, their output files, and reader requirements.

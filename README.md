@@ -211,6 +211,9 @@ These options are supported by both entry points:
 | `--output-dir PATH` | Replace the default `YYYYMMDD` output directory |
 | `--dat-only` | Omit text and CSV exports |
 | `--force` | Replace the selected converter's existing output files |
+| `--fill-unknown CODE` | Assign `CODE` to addresses without a country (see below) |
+| `--fill-exclude CIDR` | Never fill this network; repeatable, requires `--fill-unknown` |
+| `--no-default-excludes` | Skip `FILL_EXCLUDE_DEFAULT`; requires `--fill-unknown` |
 | `--help` | Display all arguments |
 | `--version` | Display the selected converter's version |
 
@@ -226,6 +229,43 @@ published atomically; the complete output group is not a transaction. An I/O
 error during publication may leave some files already published. Avoid
 concurrent `--force` builds targeting the same directory.
 
+### Filling unassigned addresses
+
+By default, addresses without a country use country ID 0. With
+`--fill-unknown CODE`, they receive `CODE` instead, for example `O1`
+("Other Country") or `EU`:
+
+```bash
+python3 geoip_convert.py --mmdb /path/to/GeoLite2-Country.mmdb --fill-unknown O1
+python3 geoip_convert_ipv6.py --mmdb /path/to/GeoLite2-Country.mmdb --fill-unknown O1
+```
+
+This covers address ranges absent from the source tree and records without
+`registered_country`, `country`, or `continent` code. Codes from the source
+that are absent from the Legacy table still use country ID 0 and are reported
+as before. `CODE` must exist in the Legacy country table; it is case-insensitive.
+
+Networks in `FILL_EXCLUDE_DEFAULT`, defined near the top of each script, are
+never filled and keep country ID 0. Records the source assigns inside these
+networks are kept unchanged.
+
+| Script | Default exclusions |
+|---|---|
+| `geoip_convert.py` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` |
+| `geoip_convert_ipv6.py` | `::1/128`, `fc00::/7`, `fe80::/10`, `ff00::/8`, and the RFC 1918 networks as IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) addresses |
+
+Add networks per run with repeated `--fill-exclude CIDR`, or use
+`--no-default-excludes` to apply only the networks given on the command line.
+Networks must match the script's address family and must not have host bits
+set. The 6to4 forms of private networks (`2002:a00::/24` and similar) are not
+excluded by default.
+
+Filling applies to both DAT variants and to the text and CSV exports. The
+build report records the code, the effective exclusion list, and the filled
+range and address counts per output. Without `--fill-unknown`, output content
+is unchanged. In the IPv6 databases, filling assigns `CODE` to practically all
+unallocated address space.
+
 Exit codes: `0` success, `1` conversion/file/download error, `2` invalid CLI
 arguments, and `130` keyboard interrupt.
 
@@ -237,9 +277,9 @@ Run both suites from the repository root:
 python3 -m unittest discover -s tests -v
 ```
 
-The suites contain **32 IPv4 tests and 16 IPv6 tests**. They use synthetic
+The suites contain **38 IPv4 tests and 19 IPv6 tests**. They use synthetic
 MMDB fixtures and independent Legacy DAT lookup implementations. Coverage
-includes country priorities, boundary ranges, MMDB node sizes, output layout,
+includes country priorities, optional gap filling with exclusions, boundary ranges, MMDB node sizes, output layout,
 overwrite protection, downloads, and coexistence of IPv4 and IPv6 outputs.
 Download tests use simulated responses; authenticated live downloads were
 not performed during validation.

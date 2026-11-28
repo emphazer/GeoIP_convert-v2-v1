@@ -1,10 +1,10 @@
 # Validation
 
-Version: 1.0.0. Test environment: Python 3.12.14 on Linux.
+Version: 1.0.1. Test environment: Python 3.13.18 on Linux.
 
 ## Automated tests
 
-All **16 tests** passed. The suite uses synthetic MMDB fixtures and an
+All **19 tests** passed. The suite uses synthetic MMDB fixtures and an
 independent 128-bit Legacy DAT lookup implementation. Coverage includes:
 
 - /0, /1, and /128 ranges, the first and last IPv6 addresses, high address
@@ -15,6 +15,9 @@ independent 128-bit Legacy DAT lookup implementation. Coverage includes:
 - Rejection of IPv4-only MMDB trees.
 - Dated output directories, intermediate paths, `--dat-only`, explicit
   destinations, overwrite protection, archive input, and IPv4 coexistence.
+- Optional gap filling: default exclusions including IPv4-mapped and
+  IPv4-compatible RFC 1918 networks, gaps and records without a code, and
+  CLI validation with exit code 2.
 - Simulated license-only and optional account-based downloads.
 
 Run from the project directory:
@@ -24,6 +27,9 @@ python3 -m unittest discover -s tests -v
 ```
 
 ## Full-data conversion
+
+This conversion was performed with version 1.0.0 and without `--fill-unknown`;
+it was not repeated for version 1.0.1.
 
 A full conversion used a GeoLite2 Country MMDB released on 2026-11-06.
 The source has 544859 search nodes with 24-bit records. Both variants were
