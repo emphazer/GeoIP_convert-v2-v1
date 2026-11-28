@@ -362,7 +362,8 @@ class FillUnknownTests(unittest.TestCase):
             return any(lo <= value <= hi for lo, hi, _ in filled)
 
         for address in ("::1", "fd00::1", "fe80::1", "ff02::1", "::ffff:10.1.2.3",
-                        "::ffff:172.20.0.1", "::ffff:192.168.0.1", "::10.0.0.1", "::192.168.255.255"):
+                        "::ffff:172.20.0.1", "::ffff:192.168.0.1", "::10.0.0.1", "::192.168.255.255",
+                        "::ffff:127.0.0.1", "::127.0.0.1"):
             with self.subTest(address=address):
                 self.assertFalse(is_filled(address))
         for address in ("::", "::2", "2001:db8::1", "fec0::1", "::ffff:8.8.8.8",
@@ -399,6 +400,55 @@ class FillUnknownTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 result = self.run_cli("--mmdb", "/nonexistent.mmdb", *arguments)
                 self.assertEqual(result.returncode, 2, result.stderr)
+
+
+class KeepDownloadedArchiveTests(unittest.TestCase):
+    def payload(self):
+        buffer = io.BytesIO()
+        fixture = make_mmdb()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            member = tarfile.TarInfo("GeoLite2-Country/GeoLite2-Country.mmdb")
+            member.size = len(fixture)
+            archive.addfile(member, io.BytesIO(fixture))
+        return buffer.getvalue()
+
+    def download(self, work, *arguments):
+        data = self.payload()
+        opener = mock.Mock()
+        opener.open.side_effect = lambda *_args, **_kwargs: io.BytesIO(data)
+        with mock.patch.dict(os.environ, {"MAXMIND_ACCOUNT_ID": ""}):
+            with mock.patch.object(converter.urllib.request, "build_opener", return_value=opener):
+                result = converter.main(["test-key", "--output-dir", work, *arguments])
+        return result, data
+
+    def test_archive_is_kept_only_when_requested(self):
+        kept = Path("tmp") / converter.KEPT_ARCHIVE_FILENAME
+        for dat_only in (False, True):
+            with self.subTest(dat_only=dat_only), tempfile.TemporaryDirectory() as work:
+                extra = ["--dat-only"] if dat_only else []
+                result, _ = self.download(work, *extra)
+                self.assertEqual(result, 0)
+                self.assertFalse((Path(work) / kept).exists())
+                result, data = self.download(work, "--force", "--keep-downloaded-archive", *extra)
+                self.assertEqual(result, 0)
+                self.assertEqual((Path(work) / kept).read_bytes(), data)
+                self.assertEqual([p.name for p in Path(work).iterdir() if p.name.startswith(".geoip-build-")], [])
+
+    def test_existing_kept_archive_requires_force(self):
+        with tempfile.TemporaryDirectory() as work:
+            (Path(work) / "tmp").mkdir()
+            existing = Path(work) / "tmp" / converter.KEPT_ARCHIVE_FILENAME
+            existing.write_bytes(b"previous archive")
+            result, _ = self.download(work, "--keep-downloaded-archive")
+            self.assertEqual(result, 1)
+            self.assertEqual(existing.read_bytes(), b"previous archive")
+
+    def test_option_is_rejected_for_local_inputs(self):
+        for source in ("--mmdb", "--archive"):
+            with self.subTest(source=source), self.assertRaises(SystemExit) as raised:
+                with mock.patch("sys.stderr", new_callable=io.StringIO):
+                    converter.parse_args([source, "/nonexistent", "--keep-downloaded-archive"])
+            self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":

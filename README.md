@@ -164,6 +164,14 @@ from program log messages and build reports. Basic Auth headers are not
 forwarded on redirects. Temporary downloads and extracted MMDB files are
 removed after the build; local input files are retained.
 
+With `--keep-downloaded-archive`, the downloaded archive is published with the
+other outputs after a successful build, as `tmp/GeoLite2-Country.tar.gz`
+(IPv4) or `tmp/GeoLite2-Country_ipv6.tar.gz` (IPv6). The names are set by
+`KEPT_ARCHIVE_FILENAME` and differ so that both converters can share an output
+directory. Existing archives are protected unless `--force` is supplied. A
+failed build keeps nothing. The option is rejected together with `--mmdb` or
+`--archive`. A kept archive can be reused with `--archive`.
+
 ## Outputs
 
 Paths below are relative to the selected build directory:
@@ -175,9 +183,11 @@ Paths below are relative to the selected build directory:
 | `tmp/geoip`, `tmp/geoip_country` | Decimal IPv4 bounds and selected country codes |
 | `tmp/GeoIPC.csv`, `tmp/GeoIPC_country.csv` | IPv4 ranges in six-column CSV form |
 | `tmp/build.json` | IPv4 build report |
+| `tmp/GeoLite2-Country.tar.gz` | Downloaded archive, only with `--keep-downloaded-archive` |
 | `tmp/geoip6`, `tmp/geoip6_country` | Compressed IPv6 bounds and selected country codes |
 | `tmp/GeoIPv6C.csv`, `tmp/GeoIPv6C_country.csv` | IPv6 ranges in six-column CSV form |
 | `tmp/build_ipv6.json` | IPv6 build report |
+| `tmp/GeoLite2-Country_ipv6.tar.gz` | Downloaded archive, only with `--keep-downloaded-archive` |
 
 For example, `--build-date 20240101` places the four DAT files in `20240101/`
 and their intermediate files in `20240101/tmp/`. Directories are created
@@ -211,6 +221,7 @@ These options are supported by both entry points:
 | `--output-dir PATH` | Replace the default `YYYYMMDD` output directory |
 | `--dat-only` | Omit text and CSV exports |
 | `--force` | Replace the selected converter's existing output files |
+| `--keep-downloaded-archive` | Keep the downloaded archive under `tmp/` (downloads only) |
 | `--fill-unknown CODE` | Assign `CODE` to addresses without a country (see below) |
 | `--fill-exclude CIDR` | Never fill this network; repeatable, requires `--fill-unknown` |
 | `--no-default-excludes` | Skip `FILL_EXCLUDE_DEFAULT`; requires `--fill-unknown` |
@@ -251,8 +262,8 @@ networks are kept unchanged.
 
 | Script | Default exclusions |
 |---|---|
-| `geoip_convert.py` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` |
-| `geoip_convert_ipv6.py` | `::1/128`, `fc00::/7`, `fe80::/10`, `ff00::/8`, and the RFC 1918 networks as IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) addresses |
+| `geoip_convert.py` | `10.0.0.0/8`, `127.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` |
+| `geoip_convert_ipv6.py` | `::1/128`, `fc00::/7`, `fe80::/10`, `ff00::/8`, and `127.0.0.0/8` plus the RFC 1918 networks as IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) addresses |
 
 Add networks per run with repeated `--fill-exclude CIDR`, or use
 `--no-default-excludes` to apply only the networks given on the command line.
@@ -277,9 +288,9 @@ Run both suites from the repository root:
 python3 -m unittest discover -s tests -v
 ```
 
-The suites contain **38 IPv4 tests and 19 IPv6 tests**. They use synthetic
+The suites contain **42 IPv4 tests and 22 IPv6 tests**. They use synthetic
 MMDB fixtures and independent Legacy DAT lookup implementations. Coverage
-includes country priorities, optional gap filling with exclusions, boundary ranges, MMDB node sizes, output layout,
+includes country priorities, optional gap filling with exclusions, kept download archives, boundary ranges, MMDB node sizes, output layout,
 overwrite protection, downloads, and coexistence of IPv4 and IPv6 outputs.
 Download tests use simulated responses; authenticated live downloads were
 not performed during validation.

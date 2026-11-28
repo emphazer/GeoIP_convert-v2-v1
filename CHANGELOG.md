@@ -8,6 +8,9 @@
   configurable `FILL_EXCLUDE_DEFAULT` list, `--fill-exclude CIDR`, and
   `--no-default-excludes`.
 - Record fill settings and counts in the build reports.
+- Exclude loopback (`127.0.0.0/8`, and its IPv4-mapped and IPv4-compatible
+  IPv6 forms) from filling by default.
+- Add `--keep-downloaded-archive` to keep the downloaded archive under `tmp/`.
 - IPv4 converter 1.0.3, IPv6 converter 1.0.1.
 - Add the standalone IPv6 Country converter alongside the IPv4 converter.
 - Include IPv6 tests and its validation report.

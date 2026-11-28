@@ -53,6 +53,8 @@ FILL_EXCLUDE_DEFAULT = [
     "fc00::/7",                # unique local addresses
     "fe80::/10",               # link-local
     "ff00::/8",                # multicast
+    "::ffff:127.0.0.0/104",    # IPv4-mapped loopback
+    "::127.0.0.0/104",         # IPv4-compatible loopback
     "::ffff:10.0.0.0/104",     # IPv4-mapped RFC 1918
     "::ffff:172.16.0.0/108",
     "::ffff:192.168.0.0/112",
@@ -60,6 +62,8 @@ FILL_EXCLUDE_DEFAULT = [
     "::172.16.0.0/108",
     "::192.168.0.0/112",
 ]
+# --keep-downloaded-archive stores the download under INTERMEDIATE_DIR as:
+KEPT_ARCHIVE_FILENAME = "GeoLite2-Country_ipv6.tar.gz"
 MAX_SOURCE_BYTES = 128 * 1024 * 1024
 HTTP_TIMEOUT = 60
 COUNTRY_BEGIN = 16776960
@@ -465,6 +469,10 @@ def validate_outputs():
     for name in names:
         if Path(name).name != name or name in (".", "..", ""):
             raise ConversionError("OUTPUTS: only plain file names are allowed")
+    if (KEPT_ARCHIVE_FILENAME in names + ["source.mmdb", "download.tar.gz", INTERMEDIATE_DIR]
+            or Path(KEPT_ARCHIVE_FILENAME).name != KEPT_ARCHIVE_FILENAME
+            or KEPT_ARCHIVE_FILENAME in (".", "..", "")):
+        raise ConversionError("KEPT_ARCHIVE_FILENAME must be a unique plain file name")
     return names
 
 
@@ -541,6 +549,9 @@ def parse_args(argv=None):
     parser.add_argument("--license-key-file", type=Path, help="File containing the MaxMind license key")
     parser.add_argument("--dat-only", action="store_true", help="Skip intermediate text and CSV files")
     parser.add_argument("--force", action="store_true", help="Replace existing output files")
+    parser.add_argument("--keep-downloaded-archive", action="store_true",
+                        help="Keep the downloaded archive as %s/%s after a successful build"
+                             % (INTERMEDIATE_DIR, KEPT_ARCHIVE_FILENAME))
     parser.add_argument("--fill-unknown", metavar="CODE", type=str.upper,
                         help="Assign CODE from the Legacy country table (for example O1 or EU) "
                              "to addresses without a country; excluded networks are not filled")
@@ -552,6 +563,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.license_key and args.license_key_file:
         parser.error("Provide the license key as a positional argument or a file, not both")
+    if args.keep_downloaded_archive and (args.mmdb or args.archive):
+        parser.error("--keep-downloaded-archive applies only to downloads, not to --mmdb or --archive")
     args.name = args.name or args.custom_name or DEFAULT_NAME
     args.fill = None
     if args.fill_unknown is None:
@@ -617,6 +630,8 @@ def main(argv=None):
         names = validate_outputs()
         if args.dat_only:
             names = [e["dat"] for e in OUTPUTS] + [REPORT_FILENAME]
+        if args.keep_downloaded_archive:
+            names = names + [KEPT_ARCHIVE_FILENAME]
         dat_files = {entry["dat"] for entry in OUTPUTS}
         destinations = {
             name: Path(name) if name in dat_files else Path(INTERMEDIATE_DIR) / name
@@ -639,7 +654,8 @@ def main(argv=None):
             if mmdb is None:
                 archive = args.archive
                 if archive is None:
-                    archive = stage / "download.tar.gz"
+                    archive = stage / (KEPT_ARCHIVE_FILENAME if args.keep_downloaded_archive
+                                       else "download.tar.gz")
                     key = (args.license_key_file.read_text(encoding="utf-8").strip()
                            if args.license_key_file else args.license_key
                            or os.environ.get("MAXMIND_LICENSE_KEY", ""))

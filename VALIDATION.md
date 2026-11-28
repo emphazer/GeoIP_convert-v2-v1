@@ -4,7 +4,7 @@ Version: 1.0.3. Test environment: Python 3.13.18 on Linux.
 
 ## Automated tests
 
-All **38 tests** passed. The suite uses synthetic MMDB fixtures and an
+All **42 tests** passed. The suite uses synthetic MMDB fixtures and an
 independent Legacy DAT lookup implementation. It checks:
 
 - IPv4 records in both IPv4 and IPv6 MMDBs with 24-, 28-, and 32-bit nodes.
@@ -12,8 +12,10 @@ independent Legacy DAT lookup implementation. It checks:
 - Legacy country IDs, aliases, unknown codes, boundaries, gaps, and /0, /1,
   and /32 networks.
 - Optional gap filling: exclusion splitting and merging, RFC 1918 defaults,
-  custom and disabled exclusions, report fields, unchanged output without
+  loopback exclusion, custom and disabled exclusions, report fields, unchanged output without
   the option, and CLI validation with exit code 2.
+- `--keep-downloaded-archive`: kept only on request, also with `--dat-only`,
+  overwrite protection, and rejection with local inputs.
 - Offline archive conversion and rejection of symlink MMDB members.
 - Both download methods, HTTPS redirects, credential handling, size limits,
   and sanitized errors using simulated responses.

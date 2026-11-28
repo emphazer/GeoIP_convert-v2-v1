@@ -4,7 +4,7 @@ Version: 1.0.1. Test environment: Python 3.13.18 on Linux.
 
 ## Automated tests
 
-All **19 tests** passed. The suite uses synthetic MMDB fixtures and an
+All **22 tests** passed. The suite uses synthetic MMDB fixtures and an
 independent 128-bit Legacy DAT lookup implementation. Coverage includes:
 
 - /0, /1, and /128 ranges, the first and last IPv6 addresses, high address
@@ -16,8 +16,10 @@ independent 128-bit Legacy DAT lookup implementation. Coverage includes:
 - Dated output directories, intermediate paths, `--dat-only`, explicit
   destinations, overwrite protection, archive input, and IPv4 coexistence.
 - Optional gap filling: default exclusions including IPv4-mapped and
-  IPv4-compatible RFC 1918 networks, gaps and records without a code, and
+  IPv4-compatible loopback and RFC 1918 networks, gaps and records without a code, and
   CLI validation with exit code 2.
+- `--keep-downloaded-archive`: kept only on request, also with `--dat-only`,
+  overwrite protection, and rejection with local inputs.
 - Simulated license-only and optional account-based downloads.
 
 Run from the project directory:
