@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.3
 
 - Add optional `--fill-unknown CODE` to both converters: addresses without a
   country receive `CODE` (for example `O1` or `EU`) instead of ID 0.
